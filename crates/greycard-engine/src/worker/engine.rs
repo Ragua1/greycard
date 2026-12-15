@@ -2,7 +2,7 @@
 
 use super::handle::{Holds, holds};
 use super::prefetch::{self, Due, Fetched};
-use super::shelf::{FileKey, Shelf};
+use super::shelf::{Decoded, FileKey, Shelf};
 use super::supersede::Superseded;
 use super::unified;
 use super::*;
@@ -648,6 +648,7 @@ pub(super) fn run(
                 let now = prefetch::Idle {
                     landed,
                     open: base.as_ref(),
+                    decode: input.as_ref().map_or(0, super::shelf::kept_bytes),
                     waiting: pending.is_some() || keep_in.is_some(),
                     shelf: shelf.as_ref(),
                     idle,
@@ -1630,12 +1631,22 @@ pub(super) fn run(
                 // file the shelf has not seen; what the decode says of
                 // the frame is added once it has said it.
                 let coming = FileKey::of(&path);
+                // A decode kept on the shelf beside a base of this very
+                // file, as the file system still says it is: taken
+                // rather than the file decoded again.
+                let kept_decode = coming
+                    .as_ref()
+                    .and_then(|k| shelf.as_ref()?.decoded(&k.path, &k.stat));
                 // A decoder that panics fails the read as one that errs,
                 // in the same words a panic anywhere fails a job in, so
                 // what follows (the fold, the failure remembered) is the
                 // same.
                 let read = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let read = open_told(&path, stance_known, &deliver);
+                    let read = match kept_decode {
+                        Some(kept) => Ok(kept_open(&path, kept)),
+                        None => open_told(&path, stance_known, &deliver)
+                            .map(|(input, m)| (input, Arc::new(m))),
+                    };
                     #[cfg(test)]
                     {
                         let mut q = lock.lock().expect("worker queue");
@@ -1697,7 +1708,8 @@ pub(super) fn run(
                             .as_deref()
                             .or(m.exif.create_date.as_deref())
                             .and_then(greycard_library::normalize_taken);
-                        metadata = Some(Arc::new(m));
+                        // The leaving frame's, shelved with its base.
+                        let left_metadata = metadata.replace(m);
                         let blend = match &opened {
                             Input::Raw(f) if seed_blend => Some(Noise::blend_for_iso(f.shot.iso)),
                             _ => None,
@@ -1794,10 +1806,15 @@ pub(super) fn run(
                             super::shelf::Gpu::of(gpu.as_ref()),
                             super::shelf::Uses::of(&edit),
                         );
-                        swap_base(
+                        let left_decode = input
+                            .clone()
+                            .zip(left_metadata)
+                            .map(|(input, metadata)| Decoded { input, metadata });
+                        swap_base_decoded(
                             &mut base,
                             on_shelf,
                             (opened_file.take(), coming.as_ref().map(|k| (k, &opened))),
+                            left_decode,
                             (&edit, turn, &|e: &Edit, x| stands_in(&ai, e, x)),
                             gpu.as_ref(),
                             lenses.as_deref(),
@@ -3197,6 +3214,27 @@ fn facts_xtrans(facts: &crate::stages::Facts) -> bool {
     matches!(&facts.input, crate::stages::InputKind::Raw { pattern: Some(p), .. } if p.is_xtrans())
 }
 
+/// [`swap_base_decoded`] with no decode kept beside the leaving base.
+#[cfg(test)]
+pub(super) fn swap_base(
+    base: &mut Option<FrameKept>,
+    shelf: &mut Shelf,
+    (leaving, coming): (Option<FileKey>, Option<(&FileKey, &Input)>),
+    made_under: (&Edit, u8, StandsIn<'_>),
+    gpu: Option<&greycard_gpu::Context>,
+    lenses: Option<&greycard_lens::Database>,
+) {
+    swap_base_decoded(
+        base,
+        shelf,
+        (leaving, coming),
+        None,
+        made_under,
+        gpu,
+        lenses,
+    );
+}
+
 /// The open frame's base set aside for the frame `coming` to be
 /// opened under `edit` at `turn`: what the frame in hand kept put on
 /// the shelf as the frame `leaving`'s, its learned pair with it, and
@@ -3214,10 +3252,15 @@ fn facts_xtrans(facts: &crate::stages::Facts) -> bool {
 /// own; the shelf is brought under its budget only after, so the base
 /// taken back is never one it lets go. A file the file system would
 /// not answer for (`None`) is not shelved or taken.
-pub(super) fn swap_base(
+///
+/// The leaving frame's decode (`left_decode`) is kept beside its base,
+/// so a return to the file takes it rather than decoding the file again
+/// ([`Shelf::decoded`]).
+pub(super) fn swap_base_decoded(
     base: &mut Option<FrameKept>,
     shelf: &mut Shelf,
     (leaving, coming): (Option<FileKey>, Option<(&FileKey, &Input)>),
+    left_decode: Option<Decoded>,
     (edit, turn, stands_in): (&Edit, u8, StandsIn<'_>),
     gpu: Option<&greycard_gpu::Context>,
     lenses: Option<&greycard_lens::Database>,
@@ -3228,7 +3271,7 @@ pub(super) fn swap_base(
         }
         if let Some(file) = leaving {
             let standing = stands_in(&b.edit, facts_xtrans(&b.facts));
-            shelf.put(file, b, standing);
+            shelf.put_decoded(file, b, standing, left_decode);
         }
     }
     if let Some((file, opened)) = coming

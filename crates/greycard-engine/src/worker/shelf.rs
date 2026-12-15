@@ -24,6 +24,13 @@
 //! masks' detail bands, which are made again beside the develop and
 //! would cost the shelf as much as the base.
 //!
+//! A raw's decode is kept beside its base ([`Decoded`]) and counted
+//! with it: an open of the same file, as the file system still says it
+//! is, takes it rather than decoding the file again ([`Shelf::decoded`]),
+//! a quarter of a second at 45 MP. The key's word from the decode is
+//! then the kept decode's own; only the file's stat says the bytes are
+//! the same.
+//!
 //! What is held is held under a budget of bytes ([`Budget::user`]),
 //! the least recently left going first. The base of the open frame is
 //! not on the shelf and is never counted against it: a base is taken
@@ -214,10 +221,51 @@ impl FileKey {
     }
 }
 
+/// What a raw's decode gave, kept beside its base: an open of the same
+/// file, as the file system still says it is, takes it rather than
+/// decoding the file again ([`Shelf::decoded`]).
+#[derive(Clone)]
+pub(super) struct Decoded {
+    pub input: Input,
+    pub metadata: Arc<greycard_core::decode::RawMetadata>,
+}
+
+impl Decoded {
+    fn bytes(&self) -> u64 {
+        kept_bytes(&self.input)
+    }
+}
+
+/// The bytes the shelf counts for `input` kept beside a base: a raw's
+/// samples. A picture's decode is not kept, nor any where
+/// [`keeps_decodes`] says none is.
+pub(super) fn kept_bytes(input: &Input) -> u64 {
+    if !keeps_decodes() {
+        return 0;
+    }
+    match input {
+        Input::Raw(f) => match &f.samples {
+            greycard_core::raw::Samples::U16(v) => v.len() as u64 * 2,
+            greycard_core::raw::Samples::F32(v) => v.len() as u64 * 4,
+        },
+        Input::Picture { .. } => 0,
+    }
+}
+
+/// Whether a decode is kept beside its base: not with
+/// `GREYCARD_SHELF_DECODE=0`, for measuring the open with and without
+/// it in one build. Read once a session. A prototype's switch.
+fn keeps_decodes() -> bool {
+    static KEEPS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *KEEPS.get_or_init(|| std::env::var("GREYCARD_SHELF_DECODE").as_deref() != Ok("0"))
+}
+
 /// What a frame left behind kept.
 pub(super) struct Shelved {
     file: FileKey,
     held: FrameKept,
+    /// The decode the base was made from, when it was kept with it.
+    decoded: Option<Decoded>,
     bytes: u64,
 }
 
@@ -475,20 +523,52 @@ impl Shelf {
     /// `stands_in` says whether the learned denoiser the frame's edit
     /// asks for is still not to be had ([`Shelf::takes`]). Whether the
     /// base was put.
-    pub(super) fn put(&mut self, file: FileKey, mut held: FrameKept, stands_in: bool) -> bool {
+    #[cfg(test)]
+    pub(super) fn put(&mut self, file: FileKey, held: FrameKept, stands_in: bool) -> bool {
+        self.put_decoded(file, held, stands_in, None)
+    }
+
+    /// [`Shelf::put`], with the decode the base was made from kept
+    /// beside it and counted against the budget. A decode is kept only
+    /// for a raw whose key holds what its decode said.
+    pub(super) fn put_decoded(
+        &mut self,
+        file: FileKey,
+        mut held: FrameKept,
+        stands_in: bool,
+        decoded: Option<Decoded>,
+    ) -> bool {
         if !Self::takes(&held, stands_in) {
             return false;
         }
         held.kept.shelve();
         held.planes = None;
         held.from_shelf = false;
-        let bytes = held.bytes();
+        let decoded = decoded.filter(|d| {
+            keeps_decodes() && matches!(d.input, Input::Raw(_)) && file.frame.is_some()
+        });
+        let bytes = held.bytes() + decoded.as_ref().map_or(0, Decoded::bytes);
         if !self.budget.holds(1, bytes) {
             return false;
         }
         self.held.retain(|s| !Self::replaced(s, &file, &held));
-        self.held.push_front(Shelved { file, held, bytes });
+        self.held.push_front(Shelved {
+            file,
+            held,
+            decoded,
+            bytes,
+        });
         true
+    }
+
+    /// The decode kept beside a base of the file at `path`, made when
+    /// the file system said of it what it says now (`stat`): the same
+    /// bytes, so an open takes it rather than decoding them again.
+    pub(super) fn decoded(&self, path: &Path, stat: &Stat) -> Option<Decoded> {
+        self.held
+            .iter()
+            .filter(|s| s.file.path == path && s.file.stat == *stat)
+            .find_map(|s| s.decoded.clone())
     }
 
     /// What the frame `file` kept, taken off the shelf, when a walk of
@@ -608,12 +688,13 @@ impl Shelf {
         &self,
         file: &FileKey,
         held: &FrameKept,
+        decoded: Option<&Decoded>,
         keep: &[PathBuf],
     ) -> Option<PathBuf> {
         self.pushes_out_where(
             |s| Self::replaced(s, file, held),
             &file.path,
-            held.bytes(),
+            held.bytes() + decoded.map_or(0, Decoded::bytes),
             keep,
         )
     }
@@ -1131,12 +1212,12 @@ mod tests {
         let mut turned = base(&edit, 1, 64, 48);
         turned.kept.shelve();
         assert_eq!(
-            shelf.pushes_out_of(&file("own"), &turned, &keep),
+            shelf.pushes_out_of(&file("own"), &turned, None, &keep),
             Some(PathBuf::from("named"))
         );
         let mut same = base(&edit, 0, 64, 48);
         same.kept.shelve();
-        assert_eq!(shelf.pushes_out_of(&file("own"), &same, &keep), None);
+        assert_eq!(shelf.pushes_out_of(&file("own"), &same, None, &keep), None);
         assert_eq!(
             shelf.pushes_out_before(&file("own"), big, &keep),
             Some(PathBuf::from("named"))

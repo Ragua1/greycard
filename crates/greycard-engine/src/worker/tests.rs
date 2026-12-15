@@ -4380,12 +4380,9 @@ fn shelved_bytes(path: &std::path::Path) -> u64 {
         }),
         Fetched::Landed
     );
-    let facts = super::decode::open(path)
-        .expect("our DNG decodes")
-        .0
-        .walked()
-        .facts(0);
-    let reckoned = base_estimate(&facts);
+    let input = super::decode::open(path).expect("our DNG decodes").0;
+    let facts = input.walked().facts(0);
+    let reckoned = base_estimate(&facts) + super::shelf::kept_bytes(&input);
     assert!(
         reckoned >= shelf.bytes(),
         "{reckoned} against {}",
@@ -4586,6 +4583,77 @@ fn the_shelf_s_budget_is_worked_out_again_at_each_open() {
     worker.stop();
     crate::testing::remove_dir_retry(&dir);
     crate::testing::remove_dir_retry(&dir2);
+}
+
+/// A return to a frame whose base is on the shelf takes the decode
+/// kept beside it: the file is not decoded again, and the base is
+/// still taken back.
+#[test]
+fn a_return_to_a_shelved_frame_takes_its_decode() {
+    use super::prefetch::said;
+    use super::shelf::Budget;
+    let (dir, p) = dngs("shelf-decode", &["sd-0.dng", "sd-1.dng"], 96, 64);
+    let (worker, rx) = walking_worker();
+    worker.shelf_by_test(Budget::Bytes(1 << 30));
+    let wait = std::time::Duration::from_secs(60);
+    let count = |name: &str, what: &str| {
+        said(name)
+            .iter()
+            .filter(|l| **l == format!("the {what} of {name} from the shelf"))
+            .count()
+    };
+    let open = |path: &std::path::Path, generation: u64| {
+        worker.send(open_default(path, generation));
+        assert_eq!(rx.recv_timeout(wait).expect("a develop"), generation);
+    };
+    open(&p[0], 1);
+    open(&p[1], 2);
+    assert_eq!(count("sd-0.dng", "decode"), 0, "a first open decodes");
+    open(&p[0], 3);
+    assert_eq!(
+        count("sd-0.dng", "decode"),
+        1,
+        "the return takes the decode"
+    );
+    assert_eq!(count("sd-0.dng", "base"), 1, "and the base with it");
+    worker.stop();
+    crate::testing::remove_dir_retry(&dir);
+}
+
+/// A file written since its base was shelved is decoded again: its
+/// modification time moved, so the decode kept is of bytes that are
+/// gone, and the base made from them is not taken either.
+#[test]
+fn a_file_written_since_is_decoded_again() {
+    use super::prefetch::said;
+    use super::shelf::Budget;
+    let (dir, p) = dngs("shelf-decode-written", &["sw-0.dng", "sw-1.dng"], 96, 64);
+    let (worker, rx) = walking_worker();
+    worker.shelf_by_test(Budget::Bytes(1 << 30));
+    let wait = std::time::Duration::from_secs(60);
+    let count = |name: &str, what: &str| {
+        said(name)
+            .iter()
+            .filter(|l| **l == format!("the {what} of {name} from the shelf"))
+            .count()
+    };
+    let open = |path: &std::path::Path, generation: u64| {
+        worker.send(open_default(path, generation));
+        assert_eq!(rx.recv_timeout(wait).expect("a develop"), generation);
+    };
+    open(&p[0], 1);
+    open(&p[1], 2);
+    let later = std::time::SystemTime::now() + std::time::Duration::from_secs(10);
+    std::fs::File::options()
+        .write(true)
+        .open(&p[0])
+        .and_then(|f| f.set_modified(later))
+        .expect("the file's time moved");
+    open(&p[0], 3);
+    assert_eq!(count("sw-0.dng", "decode"), 0, "written since: decoded");
+    assert_eq!(count("sw-0.dng", "base"), 0, "and its base made again");
+    worker.stop();
+    crate::testing::remove_dir_retry(&dir);
 }
 
 /// With room for one base, a compare of two frames keeps both: walking

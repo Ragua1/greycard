@@ -31,7 +31,7 @@ use std::time::Duration;
 
 use super::develop::CaRan;
 use super::engine::file_label;
-use super::shelf::{FileKey, Shelf};
+use super::shelf::{Decoded, FileKey, Shelf};
 use super::*;
 use crate::stages::{Facts, Purpose, Stage, Step, stages};
 use crate::walk::{Hold, Kept, NoModels, Place, Stopped, plan, walk};
@@ -375,6 +375,10 @@ pub(super) struct Idle<'a> {
     pub landed: Option<u64>,
     /// What the open frame's walks kept.
     pub open: Option<&'a FrameKept>,
+    /// The bytes the open frame's decode costs kept beside a base
+    /// ([`super::shelf::kept_bytes`]), as a prefetched base of its size
+    /// carries one: none when no decode is kept.
+    pub decode: u64,
     /// A save of the open frame waits on a develop still to come.
     pub waiting: bool,
     pub shelf: Option<&'a Shelf>,
@@ -449,9 +453,10 @@ pub(super) fn due(
         return Due::Wait(quiet - now.idle);
     }
     // Counted in bases as a prefetch makes them, without the guide
-    // plane the open frame's carries; each put is checked at its own
-    // size besides (`Shelf::pushes_out_before`).
-    let room = shelf.room_for(open.picture_bytes());
+    // plane the open frame's carries and with the decode kept beside
+    // each; each put is checked at its own size besides
+    // (`Shelf::pushes_out_before`).
+    let room = shelf.room_for(open.picture_bytes() + now.decode);
     let deep = depth(room, neighbors.heading);
     let walking = neighbors.heading.ahead;
     if *said != Some((deep, walking)) {
@@ -1000,8 +1005,9 @@ pub(super) fn prefetch(
     }
     let started = Instant::now();
     let mut stages_ran = Stages::new();
-    let input = match timed(&mut stages_ran, "decode", || super::decode::open(&n.path)) {
-        Ok((input, _)) => input,
+    let (input, metadata) = match timed(&mut stages_ran, "decode", || super::decode::open(&n.path))
+    {
+        Ok((input, metadata)) => (input, Arc::new(metadata)),
         Err(e) => return skipped(format!("its decode failed: {e:#}")),
     };
     if !input.is_raw() {
@@ -1009,7 +1015,9 @@ pub(super) fn prefetch(
     }
     let walking = input.walked();
     let facts = walking.facts(turn);
-    if let Some(out) = shelf.pushes_out_before(&key, base_estimate(&facts), keep) {
+    // The base and the decode kept beside it ([`Decoded`]).
+    let estimate = base_estimate(&facts) + super::shelf::kept_bytes(&input);
+    if let Some(out) = shelf.pushes_out_before(&key, estimate, keep) {
         return skipped(format!(
             "its base would push the base of {} off the shelf",
             file_label(&out)
@@ -1032,7 +1040,7 @@ pub(super) fn prefetch(
     let making = super::shelf::COST
         .making(pixels, kind)
         .saturating_add(sharpen);
-    let made_room = match shelf.room_to_make(&key, (base_estimate(&facts), making), keep) {
+    let made_room = match shelf.room_to_make(&key, (estimate, making), keep) {
         Ok(gone) => gone,
         Err(short) => {
             let mb = |b: u64| b.div_ceil(1 << 20);
@@ -1173,18 +1181,19 @@ pub(super) fn prefetch(
         held.image = image.clone();
     }
     let key = key.decoded(&input);
-    drop(input);
+    // Kept with the base, so the open of this frame need not decode it.
+    let decoded = Decoded { input, metadata };
     drop(walking);
     // As the shelf will hold it, its working copies let go.
     held.kept.shelve();
-    if let Some(out) = shelf.pushes_out_of(&key, &held, keep) {
+    if let Some(out) = shelf.pushes_out_of(&key, &held, Some(&decoded), keep) {
         return skipped(format!(
             "its base would push the base of {} off the shelf",
             file_label(&out)
         ));
     }
     // A prefetch makes no learned frame's base, so none stands in.
-    if !shelf.put(key, held, false) {
+    if !shelf.put_decoded(key, held, false, Some(decoded)) {
         return skipped("its base is over the shelf's whole budget".into());
     }
     let gone = shelf.fit() + made_room;
@@ -1389,6 +1398,7 @@ mod tests {
         Idle {
             landed,
             open,
+            decode: 0,
             waiting,
             shelf,
             idle,
