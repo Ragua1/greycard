@@ -66,8 +66,8 @@ pub(super) struct Said {
 ///
 /// A lossy file in a named space is coded in XYB, the format's own and
 /// its smallest. So is one in Gray Gamma 2.2, which carries its profile
-/// too: the encoder makes light of the values by the curve it is told and
-/// never reads the profile's, and gamma 2.2 is a curve it knows, `Bt470M`.
+/// too: the encoder makes light of the values by the curve it is told, not
+/// by the profile's, and gamma 2.2 is a curve it knows, `Bt470M`.
 /// In any other space the samples are coded as they are, in YCbCr: the
 /// encoder knows no such color, and would take the values for sRGB's.
 pub(super) fn encode(

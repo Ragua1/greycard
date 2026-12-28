@@ -14,10 +14,10 @@ for YCbCr as well. Beside it, what this buys is the cheaper export.
 
 **What no longer holds.** §1053 gave two reasons for YCbCr. One was that
 jixel would read the values as sRGB's. It takes them to light by the curve
-in its `color_encoding` and never looks at the profile's, and its `Bt470M`
-is gamma 2.2. So for this one space it can be told the truth. Adobe RGB,
-ProPhoto RGB, and a profile from a file stay YCbCr: jixel has no names for
-their primaries.
+in its `color_encoding`, not by the profile's, and its `Bt470M` is gamma 2.2.
+The profile says 2.1992, the nearest it can hold. So for this one space it
+can be told the curve. Adobe RGB, ProPhoto RGB, and a profile from a file
+stay YCbCr: jixel has no names for their primaries.
 
 **What still holds.** The other reason was that an XYB file under a profile
 needs a color engine in its reader. Six flat greys and the mean of a
@@ -59,10 +59,11 @@ Opening is quicker all the same, 124 and 121 ms in place of 224 and 219.
 
 The focus score takes linear floats for sRGB values, so it is further off on
 these files than it was: 0.712 in place of 0.652 on one frame, where 0.657 is
-right. That is a fault of its own, not mended here.
+right, and 0.489 in place of 0.553 on another, where 0.565 is. That is a
+fault of its own, not mended here.
 
 **Tests.** `a_lossy_grey_file_opens_with_its_tones` writes six greys from
 0.02 to 0.8 at four qualities and wants each within a level of 255. Two
-older tests read this case as light now, and ask the file itself for the
-profile it carries, since the decoder says the profile of what it hands
+older tests read this case as light now. One of them asks the file itself for
+the profile it carries, since the decoder says the profile of what it hands
 over.
