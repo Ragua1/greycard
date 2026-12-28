@@ -1128,6 +1128,16 @@ where
     Ok(decoder)
 }
 
+/// The ICC profile the JPEG XL `bytes` carry, for tests of what a file
+/// says: over XYB a [`picture_decoder`] may give a profile of its own
+/// for the samples it hands over, not the file's.
+#[cfg(any(test, feature = "testing"))]
+pub fn jxl_profile_carried(bytes: &[u8]) -> Option<Vec<u8>> {
+    jxl::Decoder::new(std::io::Cursor::new(bytes))
+        .ok()?
+        .carried()
+}
+
 /// [`picture_decoder`] for who asked, its memory not judged yet.
 fn picture_decoder_for<'a, R>(
     mut reader: image::ImageReader<R>,

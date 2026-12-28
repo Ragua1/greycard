@@ -4,8 +4,8 @@
 use super::{Output, Space};
 use anyhow::{Result, anyhow};
 use jixel::{
-    CodingTransform, ColorEncoding, EncodeConfig, Primaries, Speed, encode_image_16bit,
-    encode_image_gray_16bit,
+    CodingTransform, ColorEncoding, EncodeConfig, Primaries, Speed, TransferFunction,
+    encode_image_16bit, encode_image_gray_16bit,
 };
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
@@ -65,9 +65,11 @@ pub(super) struct Said {
 /// not, whose values are in `space`.
 ///
 /// A lossy file in a named space is coded in XYB, the format's own and
-/// its smallest. In any other the samples are coded as they are, in
-/// YCbCr: an XYB file under a profile asks every reader for a color
-/// engine, and the encoder would take the values for the named space's.
+/// its smallest. So is one in Gray Gamma 2.2, which carries its profile
+/// too: the encoder makes light of the values by the curve it is told and
+/// never reads the profile's, and gamma 2.2 is a curve it knows, `Bt470M`.
+/// In any other space the samples are coded as they are, in YCbCr: the
+/// encoder knows no such color, and would take the values for sRGB's.
 pub(super) fn encode(
     pixels: &[u16],
     (width, height): (u32, u32),
@@ -82,6 +84,12 @@ pub(super) fn encode(
         .with_num_threads(rayon::current_num_threads());
     config = match named(space) {
         Some(color) => config.with_color_encoding(color),
+        None if *space == Space::GreyGamma22 => config
+            .with_icc_profile(space.icc()?)
+            .with_color_encoding(ColorEncoding {
+                transfer: TransferFunction::Bt470M,
+                ..ColorEncoding::srgb()
+            }),
         None => config
             .with_icc_profile(space.icc()?)
             .with_coding_transform(CodingTransform::YCbCr),

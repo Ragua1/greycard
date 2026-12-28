@@ -280,6 +280,14 @@ impl<R: Read + Seek> Decoder<R> {
         self.working
     }
 
+    /// The profile the file carries, whatever its samples are handed
+    /// over in.
+    #[cfg(any(test, feature = "testing"))]
+    pub(super) fn carried(&self) -> Option<Vec<u8>> {
+        let icc = self.decoder.embedded_color_profile()?.try_as_icc()?;
+        Some(icc.into_owned())
+    }
+
     /// The header of the JPEG XL in `reader`, from its start. No pixel is
     /// read; refused past [`MAX_PICTURE_PIXELS`], as HDR, or as CMYK.
     pub(super) fn new(mut reader: R) -> crate::error::Result<Self> {

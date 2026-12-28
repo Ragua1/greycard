@@ -110,7 +110,9 @@ The picture on screen keeps its color; only the file is grey.
 
 **Edit in** writes sRGB, in color, when a grey space is chosen. greycard
 itself does not read a grey profile yet, so a grey export opened in it
-shows shifted tones.
+shows shifted tones, but for a JPEG XL under a **Quality** of 100. Some
+programs show that one too dark, or not at all: for them, write another
+format.
 
 ### Metadata
 

@@ -4,7 +4,7 @@
 use super::grey_tests::scratch;
 use super::jxl::distance;
 use super::*;
-use greycard_core::picture::{ToSrgb, decode_picture, picture_decoder};
+use greycard_core::picture::{ToSrgb, decode_picture, jxl_profile_carried, picture_decoder};
 use image::ImageDecoder;
 
 /// A file's samples and the profile it says its color by.
@@ -15,6 +15,21 @@ pub(super) fn open(bytes: &[u8]) -> (image::DynamicImage, Option<Vec<u8>>) {
     let mut decoder = picture_decoder(reader).unwrap();
     let icc = decoder.icc_profile().unwrap();
     (image::DynamicImage::from_decoder(decoder).unwrap(), icc)
+}
+
+/// A grey file's samples in `space`, as they were given to the encoder.
+/// A lossy one is coded in XYB, and opens as linear light in floats.
+fn grey_samples(back: image::DynamicImage, space: Space) -> Vec<u16> {
+    match back {
+        image::DynamicImage::ImageRgb32F(light) => light
+            .pixels()
+            .map(|p| {
+                let v = greycard_core::color::srgb_encode(p.0[1]);
+                (space.recode(v) * 65535.0).round() as u16
+            })
+            .collect(),
+        back => back.into_luma16().into_raw(),
+    }
 }
 
 fn every_space() -> impl Iterator<Item = Space> {
@@ -152,7 +167,7 @@ fn a_lossy_file_is_near_the_render() {
             let bytes = encode(r, s, None, &Origin::default()).unwrap();
             let (back, _) = open(&bytes);
             let got = if channels == 1 {
-                back.into_luma16().into_raw()
+                grey_samples(back, space)
             } else {
                 back.into_rgb16().into_raw()
             };
@@ -177,6 +192,44 @@ fn a_lossy_file_is_near_the_render() {
             assert!(db > floor - 3.0, "{what}");
             assert!(bytes.len() < last && bytes.len() < whole, "{what}");
             last = bytes.len();
+        }
+    }
+}
+
+/// A lossy grey file opens with the tones it was written from, shadows
+/// and all, though its profile is not read: it holds the light itself.
+/// The shadows are where a curve taken for another shows most, 8 levels
+/// of 255 for gamma 2.2 as sRGB's.
+#[test]
+fn a_lossy_grey_file_opens_with_its_tones() {
+    const TONES: [f32; 6] = [0.02, 0.05, 0.1, 0.2, 0.5, 0.8];
+    const SIDE: u32 = 64;
+    let (width, height) = (SIDE * TONES.len() as u32, SIDE);
+    for space in Space::GREY {
+        let own = TONES.map(|v| (space.recode(v) * 65535.0).round() as u16);
+        let r = Rendered {
+            width,
+            height,
+            pixels: Pixels::Sixteen(
+                (0..width * height)
+                    .map(|i| own[(i % width / SIDE) as usize])
+                    .collect(),
+            ),
+            picture: None,
+        };
+        for quality in [99, 92, 75, 50] {
+            let file = encode(&r, &settings(space, quality), None, &Origin::default()).unwrap();
+            let opened = decode_picture(&file).unwrap();
+            let got = std::array::from_fn::<_, 6, _>(|i| {
+                let light = opened.image.pixel(SIDE as usize * i + 32, 32)[1];
+                255.0 * greycard_core::color::srgb_encode(light)
+            });
+            let want = TONES.map(|v| 255.0 * v);
+            assert!(
+                got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1.0),
+                "{} at {quality}: {got:.1?} for {want:.1?}",
+                space.name()
+            );
         }
     }
 }
@@ -246,14 +299,25 @@ fn the_file_says_its_color() {
             if matches!(space, Space::Srgb | Space::DisplayP3 | Space::Rec2020) {
                 assert_ne!(icc, space.icc().unwrap(), "{what}: named, not carried");
             } else {
-                assert_eq!(icc, space.icc().unwrap(), "{what}");
+                let carried = jxl_profile_carried(&bytes).expect(&what);
+                assert_eq!(carried, space.icc().unwrap(), "{what}");
+                // A lossy grey file's samples come as light, under sRGB's.
+                if !space.is_grey() || quality == 100 {
+                    assert_eq!(icc, carried, "{what}");
+                }
             }
-            if space.is_grey() {
-                // We read no grey profile yet, a PNG's either.
+            if space.is_grey() && quality == 100 {
+                // We read no grey profile yet, a PNG's either. A lossy
+                // file holds the light itself.
                 continue;
             }
+            let want = if space.is_grey() {
+                [0.55; 3]
+            } else {
+                [0.55, 0.45, 0.35]
+            };
             let shown = ToSrgb::of_profile(Some(&icc)).unwrap().rgb8(&back);
-            for (got, want) in shown.get_pixel(24, 20).0.iter().zip([0.55, 0.45, 0.35]) {
+            for (got, want) in shown.get_pixel(24, 20).0.iter().zip(want) {
                 let off = f32::from(*got) / 255.0 - want;
                 assert!(off.abs() < 0.012, "{what}: {off}");
             }
