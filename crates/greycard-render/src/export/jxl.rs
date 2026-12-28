@@ -1,5 +1,6 @@
 //! The JPEG XL export: 16-bit samples through jixel, which writes the
-//! codestream and the boxes around it (§1053).
+//! codestream and the boxes around it (§1053), but for a lossless file
+//! without metadata from its fast entry, boxed here ([`in_boxes`]).
 
 use super::{Output, Space};
 use anyhow::{Result, anyhow};

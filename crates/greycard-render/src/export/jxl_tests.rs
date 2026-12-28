@@ -137,7 +137,7 @@ fn quality_100_is_the_render_to_the_bit() {
 
 /// A lossless file says it is level 10, with metadata and without: its
 /// 16 bits are past level 5, which a file that says nothing is read as.
-/// The boxes are the ones the lossy files' encoder writes.
+/// The boxes are the ones `with_lossless` writes.
 #[test]
 fn a_lossless_file_says_its_level() {
     let r = picture(301, 259, 3);
