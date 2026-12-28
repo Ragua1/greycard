@@ -3681,6 +3681,64 @@ mod tests {
         }
     }
 
+    /// What is not finite goes the long way under a tone with nothing
+    /// set: the regions' sum over it, which is mostly no number.
+    #[test]
+    fn a_tone_with_nothing_set_keeps_what_is_not_finite() {
+        let t = Tone::default();
+        let (pivot, stops) = (1.0, SCENE_WHITE_STOPS);
+        let odd = [f32::NAN, f32::INFINITY, f32::NEG_INFINITY];
+        let [low, wide] = typical();
+        let mut cases = Vec::new();
+        for v in odd {
+            cases.push(([v, 0.2, 0.3], None, [low, wide]));
+            cases.push(([0.1, 0.2, 0.3], Some(v), [low, wide]));
+            cases.push(([0.1, 0.2, 0.3], None, [v, wide]));
+            cases.push(([0.1, 0.2, 0.3], None, [low, v]));
+        }
+        let mut lost = 0;
+        for (px, guide, span) in cases {
+            let c = px.map(|v: f32| MID_GREY * (v.max(0.0) / MID_GREY));
+            let g = guide.unwrap_or_else(|| {
+                let y = LUMA[0] * c[0] + LUMA[1] * c[1] + LUMA[2] * c[2];
+                (y.max(1e-6) / MID_GREY).log2()
+            });
+            let lifted = g + 0.0 * (1.0 - smoothstep(SHADOWS_RAMP.0, SHADOWS_RAMP.1, g));
+            let gain = 2f32.powf(lifted + 0.0 * highlights_weight(lifted, span) - g);
+            let want = ends(c.map(|v| v * gain), &t, pivot, stops, true);
+            let got = shape_pivoted(px, &t, guide, span, pivot, None, stops, true);
+            for (g, w) in got.iter().zip(&want) {
+                assert!(
+                    g.to_bits() == w.to_bits() || (g.is_nan() && w.is_nan()),
+                    "{px:?} {guide:?} {span:?}: {got:?}, not {want:?}"
+                );
+            }
+            lost += usize::from(gain.is_nan());
+        }
+        assert!(lost > 0);
+    }
+
+    /// A picture with rows missing is refused, not finished black there.
+    #[test]
+    #[should_panic(expected = "a picture short of its pixels")]
+    fn a_picture_short_of_its_pixels_is_refused() {
+        let mut image = WorkingImage::new(8, 6);
+        image.data.truncate(8 * 5 * 3);
+        finish_with(
+            &image,
+            None,
+            &Baked::global(&Edit::default(), Source::SCENE),
+            &[],
+            |_, _| (0.0, 0.0),
+            |_, _| (0.0, None),
+            None,
+            None,
+            None,
+            &crate::export::Space::Srgb.matrix(),
+            |v| (v * 255.0) as u8,
+        );
+    }
+
     /// The output sharpen held in bands of rows is the whole frame's,
     /// to the bit, across every seam: bands of seven rows over a frame
     /// of 45, a mask's look and the grain on it, against one band of
