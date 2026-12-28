@@ -166,7 +166,8 @@ impl Unwritten {
 /// over when its XMP packet is put in, which copies the file. A JPEG XL
 /// is its encoder's own working, measured over 24, 45, and 102 MP with
 /// jixel 0.5.17: 4.1 times the pixels at most when lossy, and 12.1 when
-/// lossless.
+/// lossless. Lossless in a space the fast function takes is 5.2, measured
+/// over 24 and 45 MP.
 pub(super) fn encoded_reckoning(settings: &greycard_render::export::Settings, pixels: u64) -> u64 {
     use greycard_render::export::{Format, Metadata, jxl};
     let copies = if settings.metadata != Metadata::None {
@@ -176,7 +177,10 @@ pub(super) fn encoded_reckoning(settings: &greycard_render::export::Settings, pi
     };
     match settings.format {
         Format::Tiff | Format::Tiff8 | Format::WebP => pixels,
-        Format::JpegXl if settings.quality >= jxl::LOSSLESS_QUALITY => pixels.saturating_mul(13),
+        Format::JpegXl if settings.quality >= jxl::LOSSLESS_QUALITY => {
+            let fast = jxl::is_fast_lossless(&settings.space);
+            pixels.saturating_mul(if fast { 6 } else { 13 })
+        }
         Format::JpegXl => pixels.saturating_mul(5),
         Format::Png => pixels.saturating_mul(copies),
         Format::Jpeg => (pixels / 2).saturating_mul(copies),
@@ -570,7 +574,7 @@ mod tests {
     /// written at.
     #[test]
     fn a_frame_on_the_writer_holds_its_pixels_and_its_encoded_file() {
-        use greycard_render::export::{Format, Metadata, Pixels, Rendered, Settings};
+        use greycard_render::export::{Format, Metadata, Pixels, Rendered, Settings, Space};
         let unwritten = |format, metadata, pixels| Unwritten {
             rendered: Rendered {
                 width: 100,
@@ -622,7 +626,8 @@ mod tests {
             unwritten(Format::WebP, Metadata::All, eight()).held(),
             2 * 15_000
         );
-        // A JPEG XL by its encoder's working, far more when lossless.
+        // A JPEG XL by its encoder's working, more when lossless, and
+        // far more in a space the encoder has no name for.
         let mut jxl = unwritten(
             Format::JpegXl,
             Metadata::All,
@@ -630,6 +635,8 @@ mod tests {
         );
         assert_eq!(jxl.held(), 6 * 30_000);
         jxl.written.settings.quality = 100;
+        assert_eq!(jxl.held(), 7 * 30_000);
+        jxl.written.settings.space = Space::AdobeRgb.into();
         assert_eq!(jxl.held(), 14 * 30_000);
     }
 
