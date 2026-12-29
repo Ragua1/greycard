@@ -223,6 +223,49 @@ fn a_stop_that_finds_the_worker_in_a_job_keeps_it_until_it_ends() {
     crate::testing::remove_dir_retry(&dir);
 }
 
+/// A test's worker dropped in a job has ended by the time the drop
+/// returns, so none is left in the GPU's driver as the process goes
+/// through the C library's exit. The job is an open of junk, whose
+/// failure the deliver takes its time over.
+#[test]
+fn a_worker_dropped_in_a_test_has_ended() {
+    let dir = thumb_scratch("busydrop");
+    let junk = dir.join("junk.CR3");
+    std::fs::write(&junk, vec![0x33u8; 4096]).unwrap();
+    let (entered, in_job) = std::sync::mpsc::channel();
+    let entered = Mutex::new(entered);
+    let out = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let worker = Worker::new({
+        let out = out.clone();
+        move |o| {
+            if let Outcome::Failed { .. } = o {
+                entered.lock().unwrap().send(()).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(300));
+                out.store(true, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+    });
+    worker.send(Job::Open {
+        path: junk,
+        version: None,
+        edit: Edit::default(),
+        generation: 1,
+        seed_blend: false,
+        turn: 0,
+        stance_known: false,
+        learned: Vec::new(),
+    });
+    in_job
+        .recv_timeout(std::time::Duration::from_secs(30))
+        .expect("the worker takes the open");
+    drop(worker);
+    assert!(
+        out.load(std::sync::atomic::Ordering::SeqCst),
+        "the worker is out of its job"
+    );
+    crate::testing::remove_dir_retry(&dir);
+}
+
 /// A stop that finds the worker between jobs joins it at once.
 #[test]
 fn a_stop_between_jobs_joins_the_worker() {
