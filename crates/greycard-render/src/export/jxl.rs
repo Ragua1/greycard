@@ -37,8 +37,8 @@ pub fn distance(quality: u8) -> Option<f32> {
 }
 
 /// Whether the encoder can name `space`, and so codes a lossy file in it
-/// in XYB with no profile. In any other it holds more memory for the same
-/// pixels.
+/// in XYB with no profile. In any other it holds more memory for each byte
+/// of samples.
 pub fn is_named(space: &Output) -> bool {
     named(space).is_some()
 }
