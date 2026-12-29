@@ -453,6 +453,19 @@ pub struct Patched<'a> {
 /// keys its answers; none where neither is known.
 pub type DenoisedBy = Option<(greycard_ai::denoise::Tiling, greycard_ai::denoise::Runs)>;
 
+/// Whose memory the learned denoiser works in
+/// ([`Models::denoiser_memory`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DenoiserMemory {
+    /// The process's: it runs on the processor.
+    Process,
+    /// A device's that is on the machine's memory, or is not known not
+    /// to be, and the bytes its run asks of it.
+    Shared(u64),
+    /// A graphics card's own.
+    Card,
+}
+
 /// The models a walk runs, lent by whoever holds them.
 pub trait Models {
     /// Whether the learned denoiser `model` is to be had, and why not
@@ -488,6 +501,13 @@ pub trait Models {
     /// it was made by. None where nothing says, as for a test's.
     fn denoises_by(&mut self, _model: &'static greycard_ai::Model) -> DenoisedBy {
         None
+    }
+
+    /// Whose memory the learned denoiser `model` works in: for a merge,
+    /// which asks the machine for its own first. The process's where
+    /// nothing says.
+    fn denoiser_memory(&mut self, _model: &'static greycard_ai::Model) -> DenoiserMemory {
+        DenoiserMemory::Process
     }
 
     /// The steps of the last [`Models::denoise_until`] and their

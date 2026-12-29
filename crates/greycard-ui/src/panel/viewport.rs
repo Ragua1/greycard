@@ -914,8 +914,15 @@ thread_local! {
 
 /// The whole developed picture, small, in the working space at the
 /// white it was developed at, and how many points across: what the
-/// Auto white balance and the Light section's Auto read.
+/// Auto white balance and the Light section's Auto read. Under a film
+/// it is the scene printed ([`finish::BeforeFilm`]): the white acts on
+/// that, and a print's colors are the film's.
 fn auto_white_grid(st: &State) -> Option<(Vec<[f32; 3]>, usize)> {
+    if matches!(drawn_kind(st), finish::Source::Film(_)) {
+        let before = st.develop.drawn_guide.before_film.as_ref()?;
+        let (grid, across) = before.grid();
+        return Some((grid.to_vec(), across));
+    }
     #[cfg(test)]
     if let Some(grid) = AUTO_WHITE_GRID.with(|g| g.borrow_mut().take()) {
         return Some(grid);
@@ -1290,12 +1297,29 @@ pub(crate) enum Picking {
     },
 }
 
-/// The dropper in hand put down, with its hint; whether it was the
-/// defringe's or the negative's, whose pass then wants its develop
-/// back. Part of the one way a tool on the picture is put down
-/// (`mask::put_down`), and by itself where only the dropper goes: a
-/// tab its button is not on, or another frame letting go of the mask
-/// it was a mask's.
+/// Whether the dropper `kind` reads the scene from before a film, so
+/// the picture is developed with Film off while it is out
+/// (`edit_to_develop`): the picture's own Neutral and the defringe's,
+/// not a mask's Neutral (`masked`), whose white acts on the print.
+pub(crate) fn dropper_before_film(kind: &str, masked: bool) -> bool {
+    kind == "Defringe" || (kind == "White" && !masked)
+}
+
+/// Whether the dropper `kind` samples a develop of its own, not the
+/// picture the edit asks for: the defringe's and the negative's always,
+/// the picture's Neutral with Film on.
+fn dropper_develops(st: &State, kind: &str) -> bool {
+    kind == "Defringe"
+        || kind == "Negative"
+        || (st.develop.edit.film.enabled && dropper_before_film(kind, st.develop.target.is_some()))
+}
+
+/// The dropper in hand put down, with its hint; whether a develop is
+/// due: the defringe's or the negative's pass, or the film the Neutral
+/// dropper had off, wants its develop back. Part of the one way a tool
+/// on the picture is put down (`mask::put_down`), and by itself where
+/// only the dropper goes: a tab its button is not on, or another frame
+/// letting go of the mask it was a mask's.
 #[must_use]
 pub(crate) fn dropper_down(st: &mut State, app: &App) -> bool {
     st.develop.picking = None;
@@ -1305,7 +1329,9 @@ pub(crate) fn dropper_down(st: &mut State, app: &App) -> bool {
     }
     app.set_picking("".into());
     crate::panel::deliver::drop_hint(app, st);
-    kind == "Defringe" || kind == "Negative"
+    // Not by the tab or the mask: they may have changed already, which
+    // is why it goes down.
+    kind == "Defringe" || kind == "Negative" || (kind == "White" && st.develop.edit.film.enabled)
 }
 
 /// Whether the dropper `kind`'s button is on the panel's `tab`, with a
@@ -1369,11 +1395,12 @@ pub(crate) fn dropper_reads_develop(st: &State) -> bool {
 /// not yet sent: the debounce holds it back, and the generation
 /// has not risen for it yet. Nor where no develop could be asked
 /// for at all, which would leave the gate open on a picture no
-/// dropper's develop ever made. The other droppers read the
-/// picture on screen, so any develop of the frame is the right one
-/// for them.
+/// dropper's develop ever made. The Neutral dropper is one of them
+/// with Film on, whose print it must not read. The other droppers
+/// read the picture on screen, so any develop of the frame is the
+/// right one for them.
 pub(crate) fn dropper_develop_current(st: &State, kind: &str) -> bool {
-    if kind != "Negative" && kind != "Defringe" {
+    if !dropper_develops(st, kind) {
         return true;
     }
     st.develop.drawn_generation == st.develop.generation
@@ -1399,9 +1426,20 @@ pub(crate) fn waiting_said(kind: &str) -> String {
     tr!("{what}: wait for the develop", what = what)
 }
 
-/// The hint the status line shows for a dropper in hand.
-pub(crate) fn picking_hint(kind: &str) -> String {
+/// The hint the status line shows for a dropper in hand, which says so
+/// when it has the edit's Film off.
+pub(crate) fn picking_hint(st: &State, kind: &str) -> String {
+    let film_off =
+        st.develop.edit.film.enabled && dropper_before_film(kind, st.develop.target.is_some());
     match kind {
+        "White" if film_off => {
+            tr!("Film is off while picking; click something neutral; Esc to finish")
+        }
+        "Defringe" if film_off => {
+            tr!(
+                "defringe and Film are off while picking; zoom to 1:1 and click a fringe; Esc to finish"
+            )
+        }
         "White" => tr!("click something neutral; Esc to finish"),
         "Curve" => tr!("click a tone to add a point, drag up or down to move it; Esc to finish"),
         "Range" => tr!("click a color to center the mask's hue on it; Esc to finish"),
@@ -3000,13 +3038,14 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
                     let d = &st.develop;
                     crate::panel::curve::dropper_over(&st, &app, &d.edit, d.target);
                 }
-                let hint = picking_hint(kind.as_str());
+                let hint = picking_hint(&state.borrow(), kind.as_str());
                 crate::panel::deliver::show_hint(&app, &mut state.borrow_mut(), &hint);
                 // The defringe's dropper wants the pass's input on
                 // screen, not its output, and the negative's wants
-                // the scan with the conversion off: see
-                // `edit_to_develop`.
-                if kind == "Defringe" || kind == "Negative" {
+                // the scan with the conversion off; with Film on,
+                // Neutral wants the scene: see `edit_to_develop`.
+                let develops = dropper_develops(&state.borrow(), kind.as_str());
+                if develops {
                     // That develop goes at once, not after the
                     // sliders' rest: the pick a moment later must
                     // read it, not the picture on screen.

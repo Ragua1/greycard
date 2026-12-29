@@ -875,3 +875,44 @@ fn a_hidden_ring_draws_nothing_and_an_import_ten_times_a_second() {
     app.set_import_running(true);
     assert!((9..=10).contains(&drawn()), "a card's import");
 }
+
+/// The button's ring draws its arc in a language that writes a decimal
+/// comma as it does in English: part of the way, and going round for a
+/// job that cannot say how far it is.
+#[test]
+fn the_ring_draws_its_arc_in_a_language_with_a_decimal_comma() {
+    let app = crate::testing::window(0);
+    app.set_jobs_any(true);
+    app.set_jobs_running(1);
+    let arc = |share: f32| {
+        app.set_jobs_share(share);
+        crate::testing::settle(&app);
+        let ring = crate::testing::all_by_id(&app, "JobsButton::ring");
+        let paths = crate::testing::paths_in(&app, crate::testing::bounds_of(&ring[0]));
+        assert_eq!(paths.len(), 2, "the track and the arc");
+        paths[1].clone()
+    };
+    // Where the arc is `share` of the way round: the 20 px box, less
+    // the stroke.
+    let at = |share: f32| {
+        let (sin, cos) = (share * std::f32::consts::TAU).sin_cos();
+        (9.0 + 8.1 * sin, 9.0 - 8.1 * cos)
+    };
+    let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).hypot(a.1 - b.1) < 0.02;
+    for tag in ["", "de"] {
+        let _language = crate::testing::in_language(tag);
+        for share in [0.0, 0.03, 0.3, 0.5, 0.8, 0.99, 0.999, 1.0] {
+            let arc = arc(share);
+            let (Some(&from), Some(&to)) = (arc.first(), arc.last()) else {
+                panic!("{tag:?}, {share}: no arc");
+            };
+            assert!(near(from, at(0.0)), "{tag:?}, {share}: from {from:?}");
+            let end = at(share.max(0.001));
+            assert!(near(to, end), "{tag:?}, {share}: to {to:?}, not {end:?}");
+            // The way it goes: onto the left half only past half way.
+            let left = arc.iter().any(|p| p.0 < 8.0);
+            assert_eq!(left, share > 0.5, "{tag:?}, {share}: {arc:?}");
+        }
+        assert!(arc(-1.0).len() > 1, "{tag:?}: going round");
+    }
+}

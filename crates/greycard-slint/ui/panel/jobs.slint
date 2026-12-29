@@ -46,7 +46,8 @@ export component Ring inherits Rectangle {
     width: 20px;
     height: 20px;
     property <bool> spins: root.share < 0;
-    property <float> s: root.spins ? 0.25 : clamp(root.share, 0.001, 0.999);
+    // Short of the whole: an arc back to where it starts is none.
+    property <float> s: root.spins ? 0.25 : clamp(root.share, 0.001, 0.9998);
     // Where the arc starts: the top, or while it spins, where the turn
     // has got. The clock is read only while it spins, so a ring that
     // can say asks for no frames.
@@ -76,8 +77,10 @@ export component Ring inherits Rectangle {
         fill: transparent;
         stroke: root.ink;
         stroke-width: 2px;
-        commands: root.share >= 0.999 ? "M 10 1 A 9 9 0 1 1 9.99 1"
-            : "M " + root.start-x + " " + root.start-y + " A 9 9 0 " + (root.s > 0.5 ? "1" : "0") + " 1 " + root.end-x + " " + root.end-y;
+        // Elements, not a command string: a number in a string takes the
+        // language's decimal mark, and a comma there is no path.
+        MoveTo { x: root.start-x; y: root.start-y; }
+        ArcTo { x: root.end-x; y: root.end-y; radius-x: 9; radius-y: 9; large-arc: root.s > 0.5; sweep: true; }
     }
 }
 

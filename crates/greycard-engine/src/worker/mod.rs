@@ -92,7 +92,7 @@ pub(crate) use self::base::{learned_failure, network};
 #[cfg(any(test, feature = "testing"))]
 pub use self::prefetch::{behind_prefetch, claim};
 pub use self::thumbs::{
-    THUMB_RECIPE, THUMB_WIDTH, count_thumb_cache, earlier_recipe, thumb_recipe,
+    THUMB_RECIPE, THUMB_WIDTH, count_thumb_cache, earlier_recipes, thumb_recipe,
 };
 pub use self::{
     handle::order_thumbnails,
@@ -1498,6 +1498,11 @@ impl FrameDevelop {
     /// (`greycard_edit::baseline::FrameStart::of_frame`).
     pub fn lift(&self) -> Option<f32> {
         self.lift
+    }
+
+    /// The bytes the developed picture holds.
+    pub(crate) fn bytes(&self) -> u64 {
+        std::mem::size_of_val(self.image.data.as_slice()) as u64
     }
 
     /// Reduce the developed picture once in linear light to `long_edge`,

@@ -757,6 +757,9 @@ fn failed_of(unready: Vec<(PathBuf, &str)>) -> Vec<(String, String)> {
 /// frame's export noted in its sidecar's history as it lands, as the
 /// window notes it. The worker's ops run on `lent` where it is a
 /// context.
+///
+/// A worker still in a job once asked to stop is left in it, so the
+/// caller ends the process by `greycard_ai::runtime::end`.
 pub fn run(plan: Plan, lent: Lent) -> Finished {
     if plan.frames.is_empty() {
         // Every frame was left out before the run.
@@ -956,7 +959,11 @@ fn run_on(plan: Plan, lent: Lent) -> Finished {
             _ => {}
         }
     }
-    worker.stop();
+    if !worker.stop() {
+        // Its thread may be in the GPU's driver, which the C library's
+        // exit would take down under it.
+        tracing::debug!("export: the worker is left in its job, for the end to cut off");
+    }
     let seconds = set.started.elapsed().as_secs_f64();
     let Some(tally) = tally else {
         let line = "export: the worker stopped before the set was done".to_string();

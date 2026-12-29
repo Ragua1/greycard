@@ -561,7 +561,11 @@ fn let_go_after(weak: slint::Weak<App>, wait: std::time::Duration) {
 /// here a whole sentence each, for the catalog.
 pub(crate) fn export_name(set: &queue::Set) -> String {
     let n = set.total;
-    match (&set.folder, &set.sub) {
+    let folder = set.folder.as_ref().map(|folder| match &set.sub {
+        Some(sub) => folder.join(sub),
+        None => folder.clone(),
+    });
+    match (&folder, &set.sub) {
         // Jobs list: an export into one folder
         (Some(folder), _) => tr!(
             "Export {n} frame to {folder}" | "Export {n} frames to {folder}" % n,

@@ -3966,7 +3966,7 @@ pub(crate) fn meta_on_frames(
             crate::rows::Request::Keyword
         }
         meta::Change::Text(meta::Text::Title, _) => crate::rows::Request::Title,
-        meta::Change::Text(..) => crate::rows::Request::Words,
+        meta::Change::Text(..) | meta::Change::Status(_) => crate::rows::Request::Words,
         meta::Change::TimeShift(_) | meta::Change::ClearTimeShift => {
             crate::rows::Request::TimeShift
         }
@@ -4147,7 +4147,8 @@ pub(crate) fn install(app: &App, state: &Rc<Shared>, worker: &Rc<Worker>) {
             let Some(app) = app_weak.upgrade() else {
                 return false;
             };
-            let Some(change) = meta::Change::from_key(&key) else {
+            // A flag's chord says whether Shift was held: it flags either way.
+            let Some(change) = meta::Change::from_key(key.trim_start_matches("Shift+")) else {
                 return false;
             };
             meta_on_selection(&state, &app, &worker, change)

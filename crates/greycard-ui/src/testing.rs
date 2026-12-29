@@ -1068,6 +1068,41 @@ pub(crate) fn bounds_of(element: &i_slint_backend_testing::ElementHandle) -> Bou
     (element.absolute_position(), element.size())
 }
 
+/// The lines of each `Path` whose middle is inside `within`, in the
+/// window's order: where each of its curves starts, in its own pixels,
+/// and last where it ends. Empty for a path Slint can make nothing of,
+/// such as a command string it cannot read.
+pub(crate) fn paths_in(app: &App, within: Bounds) -> Vec<Vec<(f32, f32)>> {
+    use i_slint_core::item_tree::ItemRc;
+    use slint::private_unstable_api::re_exports::{Path, WindowInner};
+    fn walk(item: ItemRc, within: &Bounds, out: &mut Vec<Vec<(f32, f32)>>) {
+        if let Some(path) = item.downcast::<Path>() {
+            let at = item.map_to_window(item.geometry().center());
+            let (from, size) = within;
+            if (from.x..from.x + size.width).contains(&at.x)
+                && (from.y..from.y + size.height).contains(&at.y)
+            {
+                let line = path.as_pin_ref().fitted_path_events(&item);
+                out.push(line.map_or_else(Vec::new, |(_, events)| {
+                    events
+                        .iter()
+                        .map(|e| (e.from().x, e.from().y))
+                        .collect::<Vec<_>>()
+                }));
+            }
+        }
+        let mut child = item.first_child();
+        while let Some(c) = child {
+            child = c.next_sibling();
+            walk(c, within, out);
+        }
+    }
+    let mut out = Vec::new();
+    let root = WindowInner::from_pub(app.window()).component();
+    walk(ItemRc::new_root(root), &within, &mut out);
+    out
+}
+
 /// The name drawn under each frame's cell named `name`, in the strip
 /// and on the grid: the cell says it to a screen reader, its words
 /// do not, so they are found inside the cell.

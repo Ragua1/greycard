@@ -579,8 +579,8 @@ impl Worker {
                                 let at = |recipe| Tag { recipe, stamp };
                                 c.get(&hash, size, at(super::thumbs::thumb_recipe(&frame.path)))
                                     .or_else(|| {
-                                        let earlier = super::thumbs::earlier_recipe(&frame.path)?;
-                                        c.get(&hash, size, at(earlier))
+                                        super::thumbs::earlier_recipes(&frame.path)
+                                            .find_map(|earlier| c.get(&hash, size, at(earlier)))
                                     })
                             })
                             .map(|t| {
@@ -1691,9 +1691,21 @@ fn fetch_film(stop: &Arc<std::sync::atomic::AtomicBool>, deliver: &dyn Fn(Outcom
 /// of tests that each make one meets the thread cap macOS sets per
 /// process. No join here: the window's thread would wait out a develop
 /// or a model run, and [`Worker::stop`] is the way out that waits.
+///
+/// A test's worker is waited for. A test has no quit of its own to stop
+/// it, and the process ends as the test returns: the worker would let
+/// its device, and the Vulkan driver with it, go while the C library's
+/// exit handlers take the same driver down on the main thread. Lavapipe
+/// died there with SIGSEGV after the test had passed, and most likely
+/// hung there on CI, where a test that had passed never ended.
 impl Drop for Worker {
     fn drop(&mut self) {
         self.close();
+        // A failed test may hold what its worker waits on.
+        #[cfg(any(test, feature = "testing"))]
+        if !std::thread::panicking() {
+            self.stop_within(std::time::Duration::from_secs(60));
+        }
     }
 }
 

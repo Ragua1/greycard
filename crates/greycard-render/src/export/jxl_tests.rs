@@ -196,12 +196,13 @@ fn a_lossy_file_is_near_the_render() {
     }
 }
 
-/// A lossy grey file opens with the tones it was written from, shadows
-/// and all, though its profile is not read: it holds the light itself.
+/// A lossy grey file is coded in XYB, which the decoder hands over as
+/// light in floats where YCbCr's samples come in 16 bits. It opens with
+/// the tones it was written from: the encoder was told the right curve.
 /// The shadows are where a curve taken for another shows most, 8 levels
 /// of 255 for gamma 2.2 as sRGB's.
 #[test]
-fn a_lossy_grey_file_opens_with_its_tones() {
+fn a_lossy_grey_file_holds_its_light() {
     const TONES: [f32; 6] = [0.02, 0.05, 0.1, 0.2, 0.5, 0.8];
     const SIDE: u32 = 64;
     let (width, height) = (SIDE * TONES.len() as u32, SIDE);
@@ -219,6 +220,8 @@ fn a_lossy_grey_file_opens_with_its_tones() {
         };
         for quality in [99, 92, 75, 50] {
             let file = encode(&r, &settings(space, quality), None, &Origin::default()).unwrap();
+            let what = format!("{} at {quality}", space.name());
+            assert!(open(&file).0.as_rgb32f().is_some(), "{what}: not in XYB");
             let opened = decode_picture(&file).unwrap();
             let got = std::array::from_fn::<_, 6, _>(|i| {
                 let light = opened.image.pixel(SIDE as usize * i + 32, 32)[1];
@@ -227,8 +230,7 @@ fn a_lossy_grey_file_opens_with_its_tones() {
             let want = TONES.map(|v| 255.0 * v);
             assert!(
                 got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1.0),
-                "{} at {quality}: {got:.1?} for {want:.1?}",
-                space.name()
+                "{what}: {got:.1?} for {want:.1?}"
             );
         }
     }
@@ -306,17 +308,12 @@ fn the_file_says_its_color() {
                     assert_eq!(icc, carried, "{what}");
                 }
             }
-            if space.is_grey() && quality == 100 {
-                // We read no grey profile yet, a PNG's either. A lossy
-                // file holds the light itself.
-                continue;
-            }
+            let shown = ToSrgb::of_profile(Some(&icc)).unwrap().rgb8(&back);
             let want = if space.is_grey() {
                 [0.55; 3]
             } else {
                 [0.55, 0.45, 0.35]
             };
-            let shown = ToSrgb::of_profile(Some(&icc)).unwrap().rgb8(&back);
             for (got, want) in shown.get_pixel(24, 20).0.iter().zip(want) {
                 let off = f32::from(*got) / 255.0 - want;
                 assert!(off.abs() < 0.012, "{what}: {off}");
