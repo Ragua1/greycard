@@ -44,9 +44,10 @@ clears the scores and looks of the formats that may decode to linear
 floats: TIFF, JPEG XL, and HEIF. All of them go, though only some
 change, since a row does not say what its file's samples are.
 
-A JPEG and a PNG are never floats. Under a profile that is not sRGB's
-their scores move too. For three wide ones, on the same five frames, by
-this much at the most:
+A JPEG and a PNG are never floats. Under a profile that is read and is
+not sRGB's their scores move too. That takes in a grey file under a grey
+profile (#1144), by how much was not measured. For three wide RGB ones,
+on the same five frames, it is this much at the most:
 
 | Profile | Score | Signature |
 | --- | --- | --- |
@@ -55,10 +56,10 @@ this much at the most:
 | ProPhoto RGB | 0.0172 | 6.7 |
 
 Those kept stay until the file changes. A burst of such files looked at
-partly before and partly after can therefore split, most likely under
-ProPhoto RGB. Clearing them would decode every JPEG of a library again,
-about a quarter of a second for 24 megapixels (single runs on a busy
-machine), for the few under such a profile.
+partly before and partly after can therefore split, of the three most
+likely under ProPhoto RGB. Clearing them would decode every JPEG of
+a library again, about a quarter of a second for 24 megapixels (single
+runs on a busy machine), for the few under such a profile.
 
 **Tests.** `a_picture_is_judged_by_its_color_not_its_coding` writes one
 picture as an sRGB PNG, a TIFF of linear floats, and a 16-bit TIFF under
