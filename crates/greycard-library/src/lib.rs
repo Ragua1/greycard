@@ -691,8 +691,8 @@ const MIGRATIONS: &[(i32, &str)] = &[
     ),
     // A picture's focus score and look made again where its samples may
     // be linear floats, which were read as sRGB's values. A JPEG's or a
-    // PNG's never are: only one under a wide profile scores otherwise
-    // now, and theirs stay until the file changes.
+    // PNG's never are: only one under a profile that is not sRGB's
+    // scores otherwise now, and theirs stay until the file changes.
     (
         PICTURE_COLOR_FROM,
         "DELETE FROM looks WHERE file IN
