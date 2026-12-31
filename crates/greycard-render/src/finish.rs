@@ -17,8 +17,8 @@ use greycard_edit::mask::Sample;
 use greycard_edit::mixer::{BANDS, MEAN_RADIUS, confidence};
 use greycard_edit::output_sharpen::{RADIUS_MAX, RADIUS_MIN, SHARE_MAX, SHARE_MIN, THRESHOLD_MAX};
 use greycard_edit::{
-    BlackWhite, Color, DisplayCurve, Edit, Grain, Light, Look, Mask, Mixer, OutputSharpen, Tint,
-    WhiteShift,
+    BlackWhite, Color, DisplayCurve, Edit, Grain, GrainLaid, Light, Look, Mask, Mixer,
+    OutputSharpen, Tint, WhiteShift,
 };
 use rayon::prelude::*;
 
@@ -125,6 +125,8 @@ pub struct FilmPrint {
     /// Where the print has a grey [`FilmPrint::GREYS`] stops over mid
     /// grey at the film's exposure, in stops over mid grey.
     greys: [i16; FilmPrint::GREYS.len()],
+    /// The print is of one color: black and white film, or paper.
+    one_color: bool,
 }
 
 impl Default for FilmPrint {
@@ -150,7 +152,13 @@ impl FilmPrint {
         FilmPrint {
             stops: whole(stops),
             greys: greys.map(whole),
+            one_color: false,
         }
+    }
+
+    /// This print, of one color or not.
+    pub fn in_one_color(self, one_color: bool) -> Self {
+        FilmPrint { one_color, ..self }
     }
 
     /// Whether this is `other` to within `stops` everywhere.
@@ -235,6 +243,11 @@ impl BeforeFilm {
     /// What the scene was printed on.
     pub fn stock(&self) -> &PrintedOn {
         &self.stock
+    }
+
+    /// The same scene printed on `stock`.
+    pub fn printed_on(self, stock: PrintedOn) -> Self {
+        BeforeFilm { stock, ..self }
     }
 
     /// The light Auto sets under `edit` over `print`, the film's of this
@@ -1091,7 +1104,8 @@ impl Guide {
         self.over_cells(GuideCells::of_reduced(print, factor, full))
     }
 
-    fn over_cells(&self, cells: GuideCells) -> Self {
+    /// [`Guide::over`] by the print's `cells`, measured already.
+    pub fn over_cells(&self, cells: GuideCells) -> Self {
         if (cells.width, cells.height) != (self.width, self.height) {
             debug_assert!(self.data.is_empty(), "a print of another size");
             return self.clone();
@@ -1202,8 +1216,7 @@ impl GuideCells {
     /// lays on a picture of that size, each cell's mean to the bit
     /// [`guide_plane`]'s for the same pixels.
     pub fn of(w: usize, h: usize, pixel: &(impl Fn(usize, usize) -> [f32; 3] + Sync)) -> Self {
-        let scale = w.max(h).div_ceil(GUIDE_EDGE).max(1);
-        let (gw, gh) = (w.div_ceil(scale), h.div_ceil(scale));
+        let (scale, (gw, gh)) = Self::grid(w, h);
         let mut data = vec![0.0f32; gw * gh];
         let mut spread = vec![0.0f32; gw * gh];
         let cells = Self {
@@ -1239,9 +1252,7 @@ impl GuideCells {
         let factor = factor.max(1);
         let mut cells = Self::of(0, 0, &|_, _| [0.0; 3]);
         cells.picture = full;
-        cells.scale = full.0.max(full.1).div_ceil(GUIDE_EDGE).max(1);
-        cells.width = full.0.div_ceil(cells.scale);
-        cells.height = full.1.div_ceil(cells.scale);
+        (cells.scale, (cells.width, cells.height)) = Self::grid(full.0, full.1);
         // The reduced pixels under a span of the picture's, and how many
         // of the span's each covers.
         let under = |span: std::ops::Range<usize>, most: usize| {
@@ -1269,6 +1280,32 @@ impl GuideCells {
             .collect();
         (cells.data, cells.spread) = measured.into_iter().unzip();
         cells
+    }
+
+    /// What a cell's log luminance is read by ([`guide_luminance`]), for
+    /// a twin elsewhere: the weights, the mid grey, and the floor.
+    pub const READ_BY: ([f32; 3], f32, f32) = (LUMA, MID_GREY, GUIDE_FLOOR);
+
+    /// The grid over a `w` by `h` picture: source pixels to a cell each
+    /// way, and the cells across and down.
+    pub fn grid(w: usize, h: usize) -> (usize, (usize, usize)) {
+        let scale = w.max(h).div_ceil(GUIDE_EDGE).max(1);
+        (scale, (w.div_ceil(scale), h.div_ceil(scale)))
+    }
+
+    /// The cells of a `picture` this large, measured elsewhere: each
+    /// one's mean and variance, row by row over [`GuideCells::grid`].
+    pub fn measured(picture: (usize, usize), data: Vec<f32>, spread: Vec<f32>) -> Self {
+        let (scale, (width, height)) = Self::grid(picture.0, picture.1);
+        assert_eq!((data.len(), spread.len()), (width * height, width * height));
+        Self {
+            picture,
+            scale,
+            width,
+            height,
+            data,
+            spread,
+        }
     }
 
     /// The pixels of cell (`gx`, `gy`): columns, then rows.
@@ -1557,6 +1594,12 @@ fn finish_pixel_placed(
     detail: Option<([f32; 5], &DetailMeta)>,
     look: Option<&lut::Look>,
 ) -> [f32; 3] {
+    // What stands for light goes on before the tonemapper: here for the
+    // display curves below, and before the film for a film, which is a
+    // tonemapper already behind a print (`film_light::expose`), so a
+    // print takes neither the masks' Detail, which is measured on the
+    // scene, nor their white, nor any exposure.
+    let spent = global.source.is_film();
     // The masks' Detail first, from the develop's bands at this pixel,
     // on the developed picture in the develop's white, as the develop
     // puts the global's on: the dehaze's airlight and its bound are of
@@ -1564,7 +1607,7 @@ fn finish_pixel_placed(
     // Let in as the shader's texture holds it (`Halves::from_image`):
     // finite and in the half float's range, a NaN at zero.
     let mut px = px.map(greycard_core::image::admit);
-    if let Some((bands, meta)) = detail
+    if let Some((bands, meta)) = detail.filter(|_| !spent)
         && let Some(k) = crate::detail::amounts(locals)
     {
         px = crate::detail::apply(px, bands, k, meta);
@@ -1573,7 +1616,7 @@ fn finish_pixel_placed(
     // everything else: the look after it reads the picture at the
     // white the masks ask for. The masks' weights were read before it
     // (`finish_with`), so a range mask never moves under its own white.
-    let (px, reference) = match white_at(locals) {
+    let (px, reference) = match white_at(locals).filter(|_| !spent) {
         Some(m) => rebalanced(px, reference, &m),
         None => (px, reference),
     };
@@ -1617,7 +1660,11 @@ fn finish_pixel_placed(
     }
     let tint = Tint::from_vector(tint);
     t.contrast = t.contrast.max(MIN_CONTRAST);
-    let gain = if exposure == placed.exposure {
+    // A mask's exposure or the vignette's makes a gain of the pixel's own;
+    // a print takes none, whatever they sum to.
+    let gain = if spent {
+        1.0
+    } else if exposure == placed.exposure {
         placed.gain
     } else {
         2f32.powf(exposure)
@@ -1635,8 +1682,9 @@ fn finish_pixel_placed(
     // The guide is the scene's, before any exposure: the exposure at
     // this pixel is a shift of it in stops and the contrast a scale,
     // which is what the power about mid grey is in stops.
-    // A film took the scene's exposure, so the finish puts none on, but
-    // the plane is the scene's: its regions are read at the film's.
+    // A film took the scene's exposure and the masks' and the vignette's,
+    // so the finish puts none on, but the plane is the scene's from
+    // before them all: its regions are read at the sum of them.
     let region_stops = global.source.region_stops();
     let g = guide.map(|g| t.contrast * (g + exposure + region_stops));
     let (span, kept, pivot) = (placed.span, placed.kept, placed.pivot);
@@ -3135,13 +3183,15 @@ pub fn masks_act_on_grain(picture: f32, locals: &[Local]) -> bool {
 /// `Edit::film`'s Grain), which stands in for ours (§878); else the
 /// edit's. A mask's Grain is its own and stays.
 pub fn picture_grain(edit: &Edit, source: Source) -> Grain {
-    film_grain(edit.grain, source, edit.film.grain_held() > 0.0)
+    film_grain(edit.grain, source, edit.film.grain_laid())
 }
 
-/// [`picture_grain`] of `grain`, `film_grain` whether the film lays any
-/// of its own.
-pub fn film_grain(grain: Grain, source: Source, film_grain: bool) -> Grain {
-    if source.is_film() && film_grain {
+/// [`picture_grain`] of `grain`, `laid` what the film lays of its own:
+/// the color of it nothing to a print of one color.
+pub fn film_grain(grain: Grain, source: Source, laid: GrainLaid) -> Grain {
+    if let Source::Film(print) = source
+        && (laid.brightness || laid.color && !print.one_color)
+    {
         Grain {
             enabled: false,
             ..grain
@@ -5107,6 +5157,15 @@ mod tests {
         grainy.film.set_grain(0.0);
         assert_eq!(
             picture_grain(&grainy, Source::Film(FilmPrint::default())),
+            grainy.grain
+        );
+        // Its color alone is grain too, but not on a print of one color,
+        // which lays none.
+        grainy.film.set_grain_color(Some(0.5));
+        let color = FilmPrint::default();
+        assert_eq!(picture_grain(&grainy, Source::Film(color)).acting(), 0.0);
+        assert_eq!(
+            picture_grain(&grainy, Source::Film(color.in_one_color(true))),
             grainy.grain
         );
         let picture = Baked::global(&Edit::default(), Source::Display);
